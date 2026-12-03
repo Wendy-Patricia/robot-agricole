@@ -1,76 +1,144 @@
-import cv2
+
 import numpy as np
+from ultralytics import YOLO
 
 
 class DetecteurMenace:
     """
-    Gère la détection et la localisation des menaces dans une image.
+    Détecte et localise les menaces avec YOLOv8.
+
+    Le détecteur peut être testé avec un modèle pré-entraîné,
+    puis utilisé avec un modèle personnalisé.
     """
 
-    def detecter(self, image):
-        """
-        Détecte une menace simulée représentée en rouge.
+    def __init__(
+        self,
+        chemin_modele="yolov8n.pt",
+        seuil_confiance=0.5,
+        classes_cibles=("menace",),
+        modele=None
+    ):
+        if not 0 < seuil_confiance <= 1:
+            raise ValueError(
+                "Le seuil de confiance doit être compris entre 0 et 1."
+            )
 
-        Retourne un dictionnaire contenant l'état de la détection,
-        le type de menace et sa position dans l'image.
+        self.modele = modele if modele is not None else YOLO(chemin_modele)
+        self.seuil_confiance = seuil_confiance
+        self.classes_cibles = set(classes_cibles)
+
+    def detecter_toutes(self, image):
+        """
+        Retourne toutes les menaces détectées dans une image.
+
+        Chaque résultat contient la classe, la confiance,
+        la position du centre et la boîte englobante.
         """
 
         if image is None:
-            return self._aucune_menace()
+            return []
 
-        # Conversion de l'image de BGR vers HSV
-        image_hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        if not isinstance(image, np.ndarray) or image.size == 0:
+            raise ValueError("L'image fournie est invalide.")
 
-        # Définition des deux intervalles correspondant au rouge en HSV
-        masque_1 = cv2.inRange(
-            image_hsv,
-            np.array([0, 100, 100]),
-            np.array([10, 255, 255])
+        hauteur_image, largeur_image = image.shape[:2]
+
+        resultats = self.modele.predict(
+            source=image,
+            conf=self.seuil_confiance,
+            verbose=False
         )
 
-        masque_2 = cv2.inRange(
-            image_hsv,
-            np.array([170, 100, 100]),
-            np.array([180, 255, 255])
+        detections = []
+
+        for resultat in resultats:
+            for boite in resultat.boxes:
+                indice_classe = int(boite.cls[0].item())
+                nom_classe = resultat.names[indice_classe]
+
+                if nom_classe not in self.classes_cibles:
+                    continue
+
+                confiance = float(boite.conf[0].item())
+
+                x1, y1, x2, y2 = [
+                    int(round(valeur))
+                    for valeur in boite.xyxy[0].tolist()
+                ]
+
+                centre_x = (x1 + x2) // 2
+                centre_y = (y1 + y2) // 2
+
+                position = self.localiser(
+                    centre_x,
+                    largeur_image
+                )
+
+                detections.append({
+                    "detectee": True,
+                    "type": nom_classe,
+                    "confiance": confiance,
+                    "x": centre_x,
+                    "y": centre_y,
+                    "position": position,
+                    "bbox": (x1, y1, x2, y2),
+                    "largeur_image": largeur_image,
+                    "hauteur_image": hauteur_image
+                })
+
+        detections.sort(
+            key=lambda detection: detection["confiance"],
+            reverse=True
         )
 
-        masque = cv2.bitwise_or(masque_1, masque_2)
+        return detections
 
-        # Recherche des objets présents dans le masque
-        contours, _ = cv2.findContours(
-            masque,
-            cv2.RETR_EXTERNAL,
-            cv2.CHAIN_APPROX_SIMPLE
-        )
+    def detecter(self, image):
+        """
+        Retourne la menace la plus fiable.
 
-        if not contours:
-            return self._aucune_menace()
+        Cette méthode conserve une interface simple pour
+        les autres modules du robot.
+        """
 
-        # Sélection du plus grand objet détecté
-        contour = max(contours, key=cv2.contourArea)
+        detections = self.detecter_toutes(image)
 
-        moments = cv2.moments(contour)
+        if detections:
+            return detections[0]
 
-        if moments["m00"] == 0:
-            return self._aucune_menace()
+        return self._aucune_menace()
 
-        # Calcul du centre de la menace
-        position_x = int(moments["m10"] / moments["m00"])
-        position_y = int(moments["m01"] / moments["m00"])
+    @staticmethod
+    def localiser(centre_x, largeur_image):
+        """
+        Détermine la position horizontale de la menace.
+        """
 
-        return {
-            "detectee": True,
-            "type": "menace_simulee",
-            "x": position_x,
-            "y": position_y
-        }
+        if largeur_image <= 0:
+            raise ValueError("La largeur de l'image doit être positive.")
 
-    def _aucune_menace(self):
-        """Retourne le résultat correspondant à l'absence de menace."""
+        if centre_x < largeur_image / 3:
+            return "gauche"
+
+        if centre_x < 2 * largeur_image / 3:
+            return "centre"
+
+        return "droite"
+
+    @staticmethod
+    def _aucune_menace():
+        """
+        Retourne un résultat lorsqu'aucune menace n'est trouvée.
+        """
 
         return {
             "detectee": False,
             "type": None,
+            "confiance": None,
             "x": None,
-            "y": None
+            "y": None,
+            "position": None,
+            "bbox": None,
+            "largeur_image": None,
+            "hauteur_image": None
         }
