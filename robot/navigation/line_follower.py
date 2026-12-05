@@ -43,11 +43,11 @@ MIN_BAND_PIXELS = 60     # pixels minimos de linha para contar uma faixa
 THRESH = None            # None = automatico; ou um numero (ex. 60) com --thresh
 
 # Velocidades (0.0 a 1.0). As rodas ficam speed*(1+t) e speed*(1-t).
-BASE_SPEED = 0.22
-MIN_SPEED = 0.15         # velocidade minima em curvas
+BASE_SPEED = 0.17
+MIN_SPEED = 0.12
 SLOW_K = 0.5             # quanto abranda quando a linha curva (0 = nunca)
 MAX_SPEED = 0.8
-SEARCH_SPEED = 0.22      # roda externa ao procurar a linha (pivot)
+SEARCH_SPEED = 0.17
 
 # Perda de linha
 HOLD_TIME = 0.4          # s a manter o ultimo comando quando perde a linha
