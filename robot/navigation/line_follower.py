@@ -18,6 +18,7 @@ import argparse
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import time
+from collections import deque
 from contextlib import nullcontext
 
 import cv2
@@ -43,11 +44,11 @@ MIN_BAND_PIXELS = 60     # pixels minimos de linha para contar uma faixa
 THRESH = None            # None = automatico; ou um numero (ex. 60) com --thresh
 
 # Velocidades (0.0 a 1.0). As rodas ficam speed*(1+t) e speed*(1-t).
-BASE_SPEED = 0.17
-MIN_SPEED = 0.12
+BASE_SPEED = 0.22
+MIN_SPEED = 0.15         # velocidade minima em curvas
 SLOW_K = 0.5             # quanto abranda quando a linha curva (0 = nunca)
 MAX_SPEED = 0.8
-SEARCH_SPEED = 0.17
+SEARCH_SPEED = 0.22      # roda externa ao procurar a linha (pivot)
 
 # Perda de linha
 HOLD_TIME = 0.4          # s a manter o ultimo comando quando perde a linha
@@ -281,6 +282,13 @@ def clamp01(v, vmax=1.0):
     return max(0.0, min(vmax, v))
 
 
+def save_composite(path, frame, mask, label):
+    """Grava frame anotada + mascara (para ver porque a linha se perdeu)."""
+    img = frame.copy()
+    cv2.putText(img, label, (5, 15), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1)
+    cv2.imwrite(path, np.vstack([img, cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)]))
+
+
 # ------------------------------- PRINCIPAL ----------------------------------
 
 def main():
@@ -312,6 +320,11 @@ def main():
     lost_since = None
     last_print = 0.0
 
+    history = deque(maxlen=60)   # ultimos estados, para analisar quando perde a linha
+    last_seen = None             # (frame, mask) da ultima vez que viu a linha
+    dumped = False
+    t0 = time.monotonic()
+
     print("A correr. Ctrl+C para parar.")
     try:
         with motors_ctx as drive:
@@ -321,7 +334,7 @@ def main():
                     continue
 
                 pos, head, mask = detect_line(
-                    frame, args.white_line, args.debug or args.stream, args.thresh)
+                    frame, args.white_line, True, args.thresh)
                 now = time.monotonic()
 
                 if pos is not None:
@@ -332,6 +345,8 @@ def main():
                         s_head = SMOOTH * head + (1 - SMOOTH) * s_head
                     seen_line = True
                     lost_since = None
+                    dumped = False
+                    last_seen = (frame, mask)
 
                     t = KP * s_pos + KH * s_head
                     t = max(-1.0, min(1.0, t))
@@ -365,6 +380,16 @@ def main():
                     else:
                         drive(0, SEARCH_SPEED)       # vira a esquerda
                         state = "PROCURAR (esquerda)"
+
+                history.append(f"{now - t0:7.2f}s {state}")
+                if state.startswith("PROCURAR") and not dumped:
+                    dumped = True
+                    print("\n=== LINHA PERDIDA: ultimos estados ===")
+                    print("\n".join(list(history)[-40:]))
+                    print("=== imagens: perdeu_antes.jpg / perdeu_agora.jpg ===\n")
+                    if last_seen is not None:
+                        save_composite("perdeu_antes.jpg", *last_seen, "ULTIMA COM LINHA")
+                    save_composite("perdeu_agora.jpg", frame, mask, "SEM LINHA")
 
                 if stream and now - last_stream > 0.1:     # ~10 fps
                     cv2.putText(frame, state[:44], (5, 15), cv2.FONT_HERSHEY_SIMPLEX,
