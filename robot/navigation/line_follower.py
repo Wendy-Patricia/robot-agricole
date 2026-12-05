@@ -54,6 +54,10 @@ SEARCH_SPEED = 0.22      # roda externa ao procurar a linha (pivot)
 HOLD_TIME = 0.4          # s a manter o ultimo comando quando perde a linha
 LOST_TIMEOUT = 3.0       # s ate parar de vez
 
+# Registo de diagnostico: erro alto durante muito tempo = algo esta mal
+STUCK_POS = 0.35         # |pos| acima disto ...
+STUCK_TIME = 1.5         # ... durante estes segundos grava imagem "preso.jpg"
+
 
 # ------------------------------- CAMARA -------------------------------------
 
@@ -208,7 +212,7 @@ def find_threshold(gray):
         t2, _ = cv2.threshold(dark.reshape(-1, 1), 0, 255,
                               cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         lo, hi = dark[dark < t2], dark[dark >= t2]
-        if lo.size > 100 and hi.size > 100 and hi.mean() - lo.mean() > 25:
+        if lo.size > 100 and hi.size > 100 and hi.mean() - lo.mean() > 15:
             t = t2
         else:
             break
@@ -244,7 +248,18 @@ def detect_line(frame, white_line=False, debug=False, thresh=None):
     if not contours:
         return None, None, mask
 
-    c = max(contours, key=cv2.contourArea)
+    # Entre os contornos grandes, escolhe o mais escuro (a linha e o mais preto;
+    # madeira, sombras e bordas sao mais claras).
+    biggest = max(cv2.contourArea(c) for c in contours)
+    candidates = [c for c in contours if cv2.contourArea(c) >= 0.3 * biggest]
+
+    def darkness(c):
+        m = np.zeros_like(mask)
+        cv2.drawContours(m, [c], -1, 255, -1)
+        mean = cv2.mean(gray, mask=m)[0]
+        return -mean if white_line else mean      # menor = mais escuro
+
+    c = min(candidates, key=darkness)
     clean = np.zeros_like(mask)
     cv2.drawContours(clean, [c], -1, 255, -1)
 
@@ -323,6 +338,8 @@ def main():
     history = deque(maxlen=60)   # ultimos estados, para analisar quando perde a linha
     last_seen = None             # (frame, mask) da ultima vez que viu a linha
     dumped = False
+    stuck_since = None
+    stuck_dumped = False
     t0 = time.monotonic()
 
     print("A correr. Ctrl+C para parar.")
@@ -347,6 +364,12 @@ def main():
                     lost_since = None
                     dumped = False
                     last_seen = (frame, mask)
+                    if abs(s_pos) > STUCK_POS:
+                        if stuck_since is None:
+                            stuck_since = now
+                    else:
+                        stuck_since = None
+                        stuck_dumped = False
 
                     t = KP * s_pos + KH * s_head
                     t = max(-1.0, min(1.0, t))
@@ -382,14 +405,26 @@ def main():
                         state = "PROCURAR (esquerda)"
 
                 history.append(f"{now - t0:7.2f}s {state}")
+                reason = None
                 if state.startswith("PROCURAR") and not dumped:
                     dumped = True
-                    print("\n=== LINHA PERDIDA: ultimos estados ===")
+                    reason = "LINHA PERDIDA"
+                elif (stuck_since is not None and not stuck_dumped
+                      and now - stuck_since > STUCK_TIME):
+                    stuck_dumped = True
+                    reason = f"ERRO ALTO (|pos|>{STUCK_POS}) HA {STUCK_TIME}s"
+                if reason:
+                    print(f"\n=== {reason}: ultimos estados ===")
                     print("\n".join(list(history)[-40:]))
-                    print("=== imagens: perdeu_antes.jpg / perdeu_agora.jpg ===\n")
-                    if last_seen is not None:
-                        save_composite("perdeu_antes.jpg", *last_seen, "ULTIMA COM LINHA")
-                    save_composite("perdeu_agora.jpg", frame, mask, "SEM LINHA")
+                    if reason == "LINHA PERDIDA":
+                        print("=== imagens: perdeu_antes.jpg / perdeu_agora.jpg ===\n")
+                        if last_seen is not None:
+                            save_composite("perdeu_antes.jpg", *last_seen,
+                                           "ULTIMA COM LINHA")
+                        save_composite("perdeu_agora.jpg", frame, mask, "SEM LINHA")
+                    else:
+                        print("=== imagem: preso.jpg ===\n")
+                        save_composite("preso.jpg", frame, mask, "ERRO ALTO")
 
                 if stream and now - last_stream > 0.1:     # ~10 fps
                     cv2.putText(frame, state[:44], (5, 15), cv2.FONT_HERSHEY_SIMPLEX,
