@@ -24,7 +24,7 @@ THRESHOLD = 90
 MIN_AREA = 150
 
 # Configuration des moteurs (entre 0 et 1)
-BASE_SPEED = 0.13
+BASE_SPEED = 0.14
 MIN_SPEED = 0.0
 MAX_SPEED = 0.19
 
