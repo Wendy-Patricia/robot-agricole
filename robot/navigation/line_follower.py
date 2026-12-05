@@ -8,12 +8,14 @@ Correr a partir da raiz do projeto:
   python3 -m robot.navigation.line_follower --dry-run    # so visao
   python3 -m robot.navigation.line_follower --debug      # janelas (precisa de ecra)
   python3 -m robot.navigation.line_follower --white-line # linha branca
+  python3 -m robot.navigation.line_follower --stream     # video no browser do PC
   python3 -m robot.navigation.line_follower --cam 1      # outro indice de webcam
   python3 -m robot.navigation.line_follower --csi        # camara CSI
 """
 
 import argparse
 import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import time
 from contextlib import nullcontext
 
@@ -117,6 +119,70 @@ class Camera:
             self.cam.stop()
 
 
+# ------------------------------ STREAM (MJPEG) ------------------------------
+
+class StreamServer:
+    """Servidor HTTP minimo que transmite a imagem de debug como MJPEG."""
+
+    PAGE = (b'<html><head><title>Robot</title></head>'
+            b'<body style="margin:0;background:#111">'
+            b'<img src="/stream.mjpg" style="max-width:100%;width:640px">'
+            b'</body></html>')
+
+    def __init__(self, port=8080):
+        self.jpg = None
+        self.cond = threading.Condition()
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(outer.PAGE)))
+                    self.end_headers()
+                    self.wfile.write(outer.PAGE)
+                elif self.path.startswith("/stream.mjpg"):
+                    self.send_response(200)
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Content-Type",
+                                     "multipart/x-mixed-replace; boundary=frame")
+                    self.end_headers()
+                    try:
+                        while True:
+                            with outer.cond:
+                                outer.cond.wait(timeout=2)
+                                jpg = outer.jpg
+                            if jpg is None:
+                                continue
+                            self.wfile.write(
+                                b"--frame\r\nContent-Type: image/jpeg\r\n"
+                                b"Content-Length: %d\r\n\r\n" % len(jpg))
+                            self.wfile.write(jpg)
+                            self.wfile.write(b"\r\n")
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                else:
+                    self.send_error(404)
+
+        self.httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+        self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def push(self, img):
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        if ok:
+            with self.cond:
+                self.jpg = buf.tobytes()
+                self.cond.notify_all()
+
+    def close(self):
+        self.httpd.shutdown()
+
+
 # ------------------------------- VISAO --------------------------------------
 
 def detect_line(frame, white_line=False, debug=False):
@@ -193,12 +259,20 @@ def main():
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--white-line", action="store_true")
     ap.add_argument("--csi", action="store_true", help="camara CSI em vez de USB")
+    ap.add_argument("--stream", action="store_true",
+                    help="transmite o video no browser (http://IP:8080)")
+    ap.add_argument("--port", type=int, default=8080, help="porta do --stream")
     ap.add_argument("--cam", type=int, default=0, help="indice da webcam USB")
     args = ap.parse_args()
 
     cam = Camera(use_usb=not args.csi, index=args.cam)
     pid = PID(KP, KI, KD)
     motors_ctx = nullcontext(lambda l, r: None) if args.dry_run else open_motors()
+
+    stream = StreamServer(args.port) if args.stream else None
+    if stream:
+        print(f"Video em http://<IP-do-Pi>:{args.port}  (hostname -I mostra o IP)")
+    last_stream = 0.0
 
     seen_line = False        # so procura/pivota depois de ter visto a linha
     smoothed = 0.0
@@ -215,7 +289,7 @@ def main():
                 if frame is None:
                     continue
 
-                error, cx, mask = detect_line(frame, args.white_line, args.debug)
+                error, cx, mask = detect_line(frame, args.white_line, args.debug or args.stream)
                 now = time.monotonic()
 
                 if error is not None:
@@ -260,6 +334,12 @@ def main():
                             drive(0, SEARCH_SPEED)   # vira a esquerda
                             state = "PROCURAR (esquerda)"
 
+                if stream and now - last_stream > 0.1:     # ~10 fps
+                    cv2.putText(frame, state, (5, 15), cv2.FONT_HERSHEY_SIMPLEX,
+                                0.45, (0, 255, 255), 1)
+                    stream.push(np.vstack([frame, cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)]))
+                    last_stream = now
+
                 if args.debug:
                     cv2.putText(frame, state, (5, 15), cv2.FONT_HERSHEY_SIMPLEX,
                                 0.45, (0, 255, 255), 1)
@@ -273,6 +353,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if stream:
+            stream.close()
         cam.close()
         cv2.destroyAllWindows()
         print("\nTerminado.")
