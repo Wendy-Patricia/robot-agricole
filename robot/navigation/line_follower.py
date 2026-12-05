@@ -26,19 +26,19 @@ MIN_AREA = 150
 # Configuration des moteurs (entre 0 et 1)
 BASE_SPEED = 0.14
 MIN_SPEED = 0.0
-MAX_SPEED = 0.19
+MAX_SPEED = 0.20
 
 # Correcteur proportionnel
-KP = 0.08
-KD = 0.008
+KP = 0.09
+KD = 0.006
 
 # Zone de tolérance autour du centre
-TOLERANCE = 0.10
+TOLERANCE = 0.08
 
 # Filtrage de l'erreur
 ALPHA = 0.85
 
-MAX_CORRECTION = 0.045
+MAX_CORRECTION = 0.05
 
 # Inverser si le robot tourne du mauvais côté
 STEERING_SIGN = 1
