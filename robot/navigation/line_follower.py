@@ -10,6 +10,7 @@ Correr a partir da raiz do projeto:
   python3 -m robot.navigation.line_follower --white-line # linha branca
   python3 -m robot.navigation.line_follower --stream     # video no browser do PC
   python3 -m robot.navigation.line_follower --cam 1      # outro indice de webcam
+  python3 -m robot.navigation.line_follower --thresh 60   # limiar fixo da linha escura
   python3 -m robot.navigation.line_follower --csi        # camara CSI
 """
 
@@ -27,19 +28,26 @@ from robot.navigation.motors import open_motors
 # ----------------------------- CONFIGURACAO ---------------------------------
 
 FRAME_W, FRAME_H = 320, 240
-ROI_TOP = int(FRAME_H * 0.55)
+ROI_TOP = int(FRAME_H * 0.40)
 ROI_BOTTOM = FRAME_H
 MIN_AREA = 150
 
-# Controlo
-KP, KI, KD = 0.3, 0.0, 0.0
-MAX_CORRECTION = 0.2     # limite da correcao diferencial entre rodas
+# Controlo: t em [-1, 1] (negativo = virar esquerda, positivo = virar direita)
+#   t = KP * erro_perto + KH * (erro_longe - erro_perto)
+# KH usa a linha mais a frente (look-ahead) para antecipar curvas/arcos.
+KP = 1.0
+KH = 0.8
 SMOOTH = 0.6             # 0..1: maior = reage mais depressa, menor = mais suave
+N_BANDS = 3              # faixas horizontais da ROI (de cima para baixo)
+MIN_BAND_PIXELS = 60     # pixels minimos de linha para contar uma faixa
+THRESH = None            # None = automatico; ou um numero (ex. 60) com --thresh
 
-# Velocidades (0.0 a 1.0)
-BASE_SPEED = 0.3
+# Velocidades (0.0 a 1.0). As rodas ficam speed*(1+t) e speed*(1-t).
+BASE_SPEED = 0.22
+MIN_SPEED = 0.15         # velocidade minima em curvas
+SLOW_K = 0.5             # quanto abranda quando a linha curva (0 = nunca)
 MAX_SPEED = 0.8
-SEARCH_SPEED = 0.25      # roda externa ao procurar a linha (pivot)
+SEARCH_SPEED = 0.22      # roda externa ao procurar a linha (pivot)
 
 # Perda de linha
 HOLD_TIME = 0.4          # s a manter o ultimo comando quando perde a linha
@@ -185,14 +193,46 @@ class StreamServer:
 
 # ------------------------------- VISAO --------------------------------------
 
-def detect_line(frame, white_line=False, debug=False):
-    """Devolve (erro em [-1,1], cx, mask). erro None se nao ha linha."""
+def find_threshold(gray):
+    """
+    Limiar para linha ESCURA. Comeca com Otsu; enquanto os pixeis escuros ainda
+    tiverem tons bem diferentes (sombra, madeira, linha preta), volta a separar e
+    fica com o grupo mais escuro. Para quando so resta um tom (a linha).
+    """
+    t, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    for _ in range(3):
+        dark = gray[gray < t]
+        if dark.size < 200:
+            break
+        t2, _ = cv2.threshold(dark.reshape(-1, 1), 0, 255,
+                              cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        lo, hi = dark[dark < t2], dark[dark >= t2]
+        if lo.size > 100 and hi.size > 100 and hi.mean() - lo.mean() > 25:
+            t = t2
+        else:
+            break
+    return t
+
+
+def detect_line(frame, white_line=False, debug=False, thresh=None):
+    """
+    Devolve (pos_err, head_err, mask).
+      pos_err : erro lateral da linha na faixa mais PERTO do robot, em [-1, 1]
+      head_err: (erro da faixa mais LONGE) - (erro da faixa perto): curvatura
+    pos_err None se nao ha linha.
+    """
     roi = frame[ROI_TOP:ROI_BOTTOM, :]
     gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
     gray = cv2.GaussianBlur(gray, (5, 5), 0)
 
-    mode = cv2.THRESH_BINARY if white_line else cv2.THRESH_BINARY_INV
-    _, mask = cv2.threshold(gray, 0, 255, mode + cv2.THRESH_OTSU)
+    if thresh is not None:
+        mode = cv2.THRESH_BINARY if white_line else cv2.THRESH_BINARY_INV
+        _, mask = cv2.threshold(gray, thresh, 255, mode)
+    elif white_line:
+        _, mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    else:
+        t = find_threshold(gray)
+        _, mask = cv2.threshold(gray, t, 255, cv2.THRESH_BINARY_INV)
 
     kernel = np.ones((5, 5), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
@@ -204,46 +244,36 @@ def detect_line(frame, white_line=False, debug=False):
         return None, None, mask
 
     c = max(contours, key=cv2.contourArea)
-    m = cv2.moments(c)
-    if m["m00"] == 0:
+    clean = np.zeros_like(mask)
+    cv2.drawContours(clean, [c], -1, 255, -1)
+
+    # Centroide da linha em cada faixa horizontal (0 = topo/longe)
+    h = clean.shape[0]
+    half = FRAME_W / 2
+    found = []   # (cx, cy)
+    for i in range(N_BANDS):
+        y0, y1 = i * h // N_BANDS, (i + 1) * h // N_BANDS
+        m = cv2.moments(clean[y0:y1, :], binaryImage=True)
+        if m["m00"] >= MIN_BAND_PIXELS:
+            found.append((m["m10"] / m["m00"], (y0 + y1) // 2))
+    if not found:
         return None, None, mask
 
-    cx = int(m["m10"] / m["m00"])
-    cy = int(m["m01"] / m["m00"])
-    half = FRAME_W / 2
-    error = (cx - half) / half
+    near_cx, near_cy = found[-1]     # faixa mais baixa com linha
+    far_cx, far_cy = found[0]        # faixa mais alta com linha
+    pos_err = (near_cx - half) / half
+    far_err = (far_cx - half) / half
+    head_err = (far_err - pos_err) if len(found) > 1 else 0.0
 
     if debug:
         cv2.drawContours(roi, [c], -1, (0, 255, 0), 2)
-        cv2.circle(roi, (cx, cy), 6, (0, 0, 255), -1)
+        for cx, cy in found:
+            cv2.circle(roi, (int(cx), int(cy)), 4, (255, 0, 255), -1)
+        cv2.circle(roi, (int(near_cx), int(near_cy)), 7, (0, 0, 255), -1)
+        cv2.circle(roi, (int(far_cx), int(far_cy)), 7, (255, 255, 0), -1)
         cv2.line(roi, (FRAME_W // 2, 0), (FRAME_W // 2, roi.shape[0]), (255, 0, 0), 1)
 
-    return error, cx, mask
-
-
-# --------------------------------- PID --------------------------------------
-
-class PID:
-    def __init__(self, kp, ki, kd):
-        self.kp, self.ki, self.kd = kp, ki, kd
-        self.reset()
-
-    def reset(self):
-        self.integral = 0.0
-        self.prev_error = 0.0
-        self.prev_t = None
-
-    def update(self, error):
-        now = time.monotonic()
-        dt = (now - self.prev_t) if self.prev_t else 0.0
-        self.prev_t = now
-        if dt > 0:
-            self.integral = max(-1.0, min(1.0, self.integral + error * dt))
-            deriv = (error - self.prev_error) / dt
-        else:
-            deriv = 0.0
-        self.prev_error = error
-        return self.kp * error + self.ki * self.integral + self.kd * deriv
+    return pos_err, head_err, mask
 
 
 def clamp01(v, vmax=1.0):
@@ -263,10 +293,11 @@ def main():
                     help="transmite o video no browser (http://IP:8080)")
     ap.add_argument("--port", type=int, default=8080, help="porta do --stream")
     ap.add_argument("--cam", type=int, default=0, help="indice da webcam USB")
+    ap.add_argument("--thresh", type=int, default=THRESH,
+                    help="limiar fixo 0-255 (por defeito automatico)")
     args = ap.parse_args()
 
     cam = Camera(use_usb=not args.csi, index=args.cam)
-    pid = PID(KP, KI, KD)
     motors_ctx = nullcontext(lambda l, r: None) if args.dry_run else open_motors()
 
     stream = StreamServer(args.port) if args.stream else None
@@ -275,8 +306,8 @@ def main():
     last_stream = 0.0
 
     seen_line = False        # so procura/pivota depois de ter visto a linha
-    smoothed = 0.0
-    last_error = 0.0
+    s_pos = s_head = 0.0     # valores suavizados
+    last_t = 0.0             # ultima direcao de viragem conhecida
     last_cmd = (0.0, 0.0)
     lost_since = None
     last_print = 0.0
@@ -289,28 +320,31 @@ def main():
                 if frame is None:
                     continue
 
-                error, cx, mask = detect_line(frame, args.white_line, args.debug or args.stream)
+                pos, head, mask = detect_line(
+                    frame, args.white_line, args.debug or args.stream, args.thresh)
                 now = time.monotonic()
 
-                if error is not None:
-                    # Linha encontrada: segue com PID sobre o erro suavizado
+                if pos is not None:
                     if lost_since is not None or not seen_line:
-                        smoothed = error
+                        s_pos, s_head = pos, head
                     else:
-                        smoothed = SMOOTH * error + (1 - SMOOTH) * smoothed
+                        s_pos = SMOOTH * pos + (1 - SMOOTH) * s_pos
+                        s_head = SMOOTH * head + (1 - SMOOTH) * s_head
                     seen_line = True
                     lost_since = None
-                    last_error = smoothed
 
-                    correction = pid.update(smoothed)
-                    correction = max(-MAX_CORRECTION, min(MAX_CORRECTION, correction))
-                    speed = BASE_SPEED * (1.0 - 0.4 * min(abs(smoothed), 1.0))
+                    t = KP * s_pos + KH * s_head
+                    t = max(-1.0, min(1.0, t))
+                    last_t = t
 
-                    left = clamp01(speed + correction, MAX_SPEED)
-                    right = clamp01(speed - correction, MAX_SPEED)
+                    speed = BASE_SPEED * (1.0 - SLOW_K * min(abs(s_head), 1.0))
+                    speed = max(MIN_SPEED, speed)
+                    left = clamp01(speed * (1 + t), MAX_SPEED)
+                    right = clamp01(speed * (1 - t), MAX_SPEED)
                     last_cmd = (left, right)
                     drive(left, right)
-                    state = f"SEGUIR err={smoothed:+.2f} L={left:.2f} R={right:.2f}"
+                    state = (f"SEGUIR pos={s_pos:+.2f} curva={s_head:+.2f} "
+                             f"t={t:+.2f} L={left:.2f} R={right:.2f}")
                 else:
                     if lost_since is None:
                         lost_since = now
@@ -325,24 +359,22 @@ def main():
                     elif lost_for > LOST_TIMEOUT:
                         drive(0, 0)
                         state = "PARADO (linha perdida)"
+                    elif last_t >= 0:
+                        drive(SEARCH_SPEED, 0)       # vira a direita
+                        state = "PROCURAR (direita)"
                     else:
-                        pid.reset()
-                        if last_error >= 0:
-                            drive(SEARCH_SPEED, 0)   # vira a direita
-                            state = "PROCURAR (direita)"
-                        else:
-                            drive(0, SEARCH_SPEED)   # vira a esquerda
-                            state = "PROCURAR (esquerda)"
+                        drive(0, SEARCH_SPEED)       # vira a esquerda
+                        state = "PROCURAR (esquerda)"
 
                 if stream and now - last_stream > 0.1:     # ~10 fps
-                    cv2.putText(frame, state, (5, 15), cv2.FONT_HERSHEY_SIMPLEX,
-                                0.45, (0, 255, 255), 1)
+                    cv2.putText(frame, state[:44], (5, 15), cv2.FONT_HERSHEY_SIMPLEX,
+                                0.4, (0, 255, 255), 1)
                     stream.push(np.vstack([frame, cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)]))
                     last_stream = now
 
                 if args.debug:
-                    cv2.putText(frame, state, (5, 15), cv2.FONT_HERSHEY_SIMPLEX,
-                                0.45, (0, 255, 255), 1)
+                    cv2.putText(frame, state[:44], (5, 15), cv2.FONT_HERSHEY_SIMPLEX,
+                                0.4, (0, 255, 255), 1)
                     cv2.imshow("frame", frame)
                     cv2.imshow("mask", mask)
                     if cv2.waitKey(1) & 0xFF == ord("q"):
