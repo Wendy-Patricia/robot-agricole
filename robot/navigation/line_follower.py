@@ -18,7 +18,7 @@ from contextlib import nullcontext
 import cv2
 import numpy as np
 
-from motors import open_motors
+from robot.navigation.motors import open_motors
 
 # ----------------------------- CONFIGURACAO ---------------------------------
 
