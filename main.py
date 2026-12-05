@@ -1,5 +1,5 @@
 from robot.navigation.camera import Camera
-from robot.navigation.line_detection import LineDetector
+from robot.navigation.line_follower import LineDetector
 from robot.navigation.motors import MotorController
 from robot.navigation.navigation import Navigation
 

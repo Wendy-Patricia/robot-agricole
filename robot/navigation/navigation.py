@@ -5,7 +5,7 @@ from time import monotonic
 import cv2
 
 from .camera import open_camera
-from .line_detection import detect_line_center
+from .line_follower import detect_line_center
 from .motors import open_motors
 
 
