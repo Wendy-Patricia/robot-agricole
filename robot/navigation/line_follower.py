@@ -17,7 +17,7 @@ FRAME_WIDTH = 320
 FRAME_HEIGHT = 240
 
 # Zone d'intérêt : partie inférieure de l'image
-ROI_START = 0.60
+ROI_START = 0.40
 
 # Détection de la ligne noire
 THRESHOLD = 90
@@ -25,6 +25,7 @@ MIN_AREA = 150
 
 # Configuration des moteurs (entre 0 et 1)
 BASE_SPEED = 0.14
+CURVE_SPEED = 0.11
 MIN_SPEED = 0.0
 MAX_SPEED = 0.20
 
@@ -199,19 +200,21 @@ def detect_line(frame):
 
 def calculate_speeds(error, previous_error, dt):
     """
-    Correcteur PD pour limiter les rotations
-    excessives et stabiliser le suivi de ligne.
+    Correcteur PD avec anticipation des virages
+    et adaptation progressive de la vitesse.
     """
 
-    # Calcul de la dérivée de l'erreur
+    # Calcul de la dérivée
     derivative = (error - previous_error) / max(dt, 0.01)
 
-    # Correcteur proportionnel et dérivatif
+    # Limitation du bruit sur la dérivée
+    derivative = clamp(derivative, -3.0, 3.0)
+
+    # Correction PD
     correction = STEERING_SIGN * (
         KP * error + KD * derivative
     )
 
-    # Limitation de la correction
     correction = clamp(
         correction,
         -MAX_CORRECTION,
@@ -222,9 +225,14 @@ def calculate_speeds(error, previous_error, dt):
     if abs(error) <= TOLERANCE:
         return BASE_SPEED, BASE_SPEED, "AVANT"
 
-    # Vitesse constante pour éviter les virages brusques
-    base = BASE_SPEED
+    # Adaptation progressive de la vitesse
+    curve_intensity = min(abs(error) / 0.6, 1.0)
 
+    base = BASE_SPEED - (
+        (BASE_SPEED - CURVE_SPEED) * curve_intensity
+    )
+
+    # Calcul des vitesses des moteurs
     left_speed = clamp(
         base + correction,
         MIN_SPEED,
@@ -237,11 +245,13 @@ def calculate_speeds(error, previous_error, dt):
         MAX_SPEED
     )
 
-    direction = (
-        "DROITE" if correction > 0
-        else "GAUCHE" if correction < 0
-        else "AVANT"
-    )
+    # Direction de la correction
+    if correction > 0:
+        direction = "DROITE"
+    elif correction < 0:
+        direction = "GAUCHE"
+    else:
+        direction = "AVANT"
 
     return left_speed, right_speed, direction
 
