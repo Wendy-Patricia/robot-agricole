@@ -20,8 +20,8 @@ def open_motors():
         )
 
         def drive(left_speed, right_speed):
-            left.forward(left_speed)
-            right.forward(right_speed)
+            left.forward(right_speed)
+            right.forward(left_speed)
 
         enable.on()
         try:

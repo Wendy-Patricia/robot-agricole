@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """
-Robot seguidor de linha - Raspberry Pi 5 + OpenCV
-Usa open_motors() de motors.py (drive(left, right) com valores 0.0 a 1.0).
+Robot seguidor de linha - Raspberry Pi 5 + OpenCV + webcam USB
+Usa open_motors() de robot/navigation/motors.py (drive(left, right), 0.0 a 1.0).
 
-  python3 line_follower.py              # corre com motores
-  python3 line_follower.py --dry-run    # so visao, sem motores
-  python3 line_follower.py --debug      # mostra janelas (precisa de ecra)
-  python3 line_follower.py --white-line # linha branca em fundo escuro
-  python3 line_follower.py --cam 1      # outro indice de webcam (por defeito 0)
-  python3 line_follower.py --csi        # camara CSI (Picamera2) em vez de USB
+Correr a partir da raiz do projeto:
+  python3 -m robot.navigation.line_follower              # com motores
+  python3 -m robot.navigation.line_follower --dry-run    # so visao
+  python3 -m robot.navigation.line_follower --debug      # janelas (precisa de ecra)
+  python3 -m robot.navigation.line_follower --white-line # linha branca
+  python3 -m robot.navigation.line_follower --cam 1      # outro indice de webcam
+  python3 -m robot.navigation.line_follower --csi        # camara CSI
 """
 
 import argparse
+import threading
 import time
 from contextlib import nullcontext
 
@@ -27,17 +29,26 @@ ROI_TOP = int(FRAME_H * 0.55)
 ROI_BOTTOM = FRAME_H
 MIN_AREA = 150
 
-KP, KI, KD = 0.9, 0.0, 0.25
+# Controlo
+KP, KI, KD = 0.3, 0.0, 0.0
+MAX_CORRECTION = 0.2     # limite da correcao diferencial entre rodas
+SMOOTH = 0.6             # 0..1: maior = reage mais depressa, menor = mais suave
 
+# Velocidades (0.0 a 1.0)
 BASE_SPEED = 0.3
-MAX_SPEED = 0.5
-SEARCH_SPEED = 0.35      # roda externa ao procurar a linha (pivot)
-LOST_TIMEOUT = 3.0       # segundos a procurar antes de parar
+MAX_SPEED = 0.8
+SEARCH_SPEED = 0.25      # roda externa ao procurar a linha (pivot)
+
+# Perda de linha
+HOLD_TIME = 0.4          # s a manter o ultimo comando quando perde a linha
+LOST_TIMEOUT = 3.0       # s ate parar de vez
 
 
 # ------------------------------- CAMARA -------------------------------------
 
 class Camera:
+    """USB: thread a ler sempre a frame mais recente (sem buffer/atraso)."""
+
     def __init__(self, use_usb=True, index=0):
         self.use_usb = use_usb
         if use_usb:
@@ -47,12 +58,18 @@ class Camera:
                     f"Nao consegui abrir a webcam no indice {index}. "
                     "Verifica com: ls /dev/video*  (e tenta --cam 1, 2...)"
                 )
-            # MJPG da mais FPS que o formato por defeito (YUYV) em USB
             self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_W)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_H)
             self.cap.set(cv2.CAP_PROP_FPS, 30)
-            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # menos latencia
+            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+            self._lock = threading.Lock()
+            self._frame = None
+            self._new = False
+            self._running = True
+            self._thread = threading.Thread(target=self._reader, daemon=True)
+            self._thread.start()
             time.sleep(0.5)
         else:
             from picamera2 import Picamera2
@@ -65,18 +82,36 @@ class Camera:
             self.cam.start()
             time.sleep(0.5)
 
-    def read(self):
-        if self.use_usb:
+    def _reader(self):
+        while self._running:
             ok, frame = self.cap.read()
             if not ok:
-                return None
+                time.sleep(0.01)
+                continue
             if frame.shape[1] != FRAME_W or frame.shape[0] != FRAME_H:
                 frame = cv2.resize(frame, (FRAME_W, FRAME_H))
-            return frame
-        return self.cam.capture_array()
+            with self._lock:
+                self._frame = frame
+                self._new = True
+
+    def read(self):
+        """Devolve a frame mais recente, ou None se ainda nao ha uma nova."""
+        if not self.use_usb:
+            return self.cam.capture_array()
+        with self._lock:
+            if not self._new:
+                frame = None
+            else:
+                frame = self._frame.copy()
+                self._new = False
+        if frame is None:
+            time.sleep(0.002)
+        return frame
 
     def close(self):
         if self.use_usb:
+            self._running = False
+            self._thread.join(timeout=1.0)
             self.cap.release()
         else:
             self.cam.stop()
@@ -157,7 +192,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--white-line", action="store_true")
-    ap.add_argument("--csi", action="store_true", help="usa camara CSI em vez de USB")
+    ap.add_argument("--csi", action="store_true", help="camara CSI em vez de USB")
     ap.add_argument("--cam", type=int, default=0, help="indice da webcam USB")
     args = ap.parse_args()
 
@@ -165,8 +200,12 @@ def main():
     pid = PID(KP, KI, KD)
     motors_ctx = nullcontext(lambda l, r: None) if args.dry_run else open_motors()
 
+    seen_line = False        # so procura/pivota depois de ter visto a linha
+    smoothed = 0.0
     last_error = 0.0
+    last_cmd = (0.0, 0.0)
     lost_since = None
+    last_print = 0.0
 
     print("A correr. Ctrl+C para parar.")
     try:
@@ -177,33 +216,49 @@ def main():
                     continue
 
                 error, cx, mask = detect_line(frame, args.white_line, args.debug)
+                now = time.monotonic()
 
                 if error is not None:
-                    # Linha encontrada: segue com PID
+                    # Linha encontrada: segue com PID sobre o erro suavizado
+                    if lost_since is not None or not seen_line:
+                        smoothed = error
+                    else:
+                        smoothed = SMOOTH * error + (1 - SMOOTH) * smoothed
+                    seen_line = True
                     lost_since = None
-                    last_error = error
-                    correction = pid.update(error)
-                    speed = BASE_SPEED * (1.0 - 0.5 * min(abs(error), 1.0))
+                    last_error = smoothed
+
+                    correction = pid.update(smoothed)
+                    correction = max(-MAX_CORRECTION, min(MAX_CORRECTION, correction))
+                    speed = BASE_SPEED * (1.0 - 0.4 * min(abs(smoothed), 1.0))
 
                     left = clamp01(speed + correction, MAX_SPEED)
                     right = clamp01(speed - correction, MAX_SPEED)
+                    last_cmd = (left, right)
                     drive(left, right)
-                    state = f"SEGUIR err={error:+.2f} L={left:.2f} R={right:.2f}"
+                    state = f"SEGUIR err={smoothed:+.2f} L={left:.2f} R={right:.2f}"
                 else:
-                    # Linha perdida: pivot para o lado onde a viu por ultimo
-                    pid.reset()
                     if lost_since is None:
-                        lost_since = time.monotonic()
+                        lost_since = now
+                    lost_for = now - lost_since
 
-                    if time.monotonic() - lost_since > LOST_TIMEOUT:
+                    if not seen_line:
+                        drive(0, 0)
+                        state = "A ESPERAR LINHA"
+                    elif lost_for < HOLD_TIME:
+                        drive(*last_cmd)             # perda curta: continua
+                        state = "MANTER"
+                    elif lost_for > LOST_TIMEOUT:
                         drive(0, 0)
                         state = "PARADO (linha perdida)"
-                    elif last_error >= 0:
-                        drive(SEARCH_SPEED, 0)   # vira a direita
-                        state = "PROCURAR (direita)"
                     else:
-                        drive(0, SEARCH_SPEED)   # vira a esquerda
-                        state = "PROCURAR (esquerda)"
+                        pid.reset()
+                        if last_error >= 0:
+                            drive(SEARCH_SPEED, 0)   # vira a direita
+                            state = "PROCURAR (direita)"
+                        else:
+                            drive(0, SEARCH_SPEED)   # vira a esquerda
+                            state = "PROCURAR (esquerda)"
 
                 if args.debug:
                     cv2.putText(frame, state, (5, 15), cv2.FONT_HERSHEY_SIMPLEX,
@@ -212,8 +267,9 @@ def main():
                     cv2.imshow("mask", mask)
                     if cv2.waitKey(1) & 0xFF == ord("q"):
                         break
-                else:
-                    print(state, end="\r")
+                elif now - last_print > 0.1:
+                    print(state)
+                    last_print = now
     except KeyboardInterrupt:
         pass
     finally:
