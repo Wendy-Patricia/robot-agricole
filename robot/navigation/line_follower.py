@@ -36,19 +36,19 @@ MIN_AREA = 150
 # Controlo: t em [-1, 1] (negativo = virar esquerda, positivo = virar direita)
 #   t = KP * erro_perto + KH * (erro_longe - erro_perto)
 # KH usa a linha mais a frente (look-ahead) para antecipar curvas/arcos.
-KP = 1.0
-KH = 0.8
+KP = 0.7
+KH = 0.5
 SMOOTH = 0.6             # 0..1: maior = reage mais depressa, menor = mais suave
 N_BANDS = 3              # faixas horizontais da ROI (de cima para baixo)
 MIN_BAND_PIXELS = 60     # pixels minimos de linha para contar uma faixa
 THRESH = None            # None = automatico; ou um numero (ex. 60) com --thresh
 
 # Velocidades (0.0 a 1.0). As rodas ficam speed*(1+t) e speed*(1-t).
-BASE_SPEED = 0.22
-MIN_SPEED = 0.15         # velocidade minima em curvas
+BASE_SPEED = 0.15
+MIN_SPEED = 0.13
 SLOW_K = 0.5             # quanto abranda quando a linha curva (0 = nunca)
 MAX_SPEED = 0.8
-SEARCH_SPEED = 0.22      # roda externa ao procurar a linha (pivot)
+SEARCH_SPEED = 0.15
 
 # Perda de linha
 HOLD_TIME = 0.4          # s a manter o ultimo comando quando perde a linha
@@ -372,7 +372,7 @@ def main():
                         stuck_dumped = False
 
                     t = KP * s_pos + KH * s_head
-                    t = max(-1.0, min(1.0, t))
+                    t = max(-0.6, min(0.6, t))
                     last_t = t
 
                     speed = BASE_SPEED * (1.0 - SLOW_K * min(abs(s_head), 1.0))
