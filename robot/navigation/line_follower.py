@@ -29,8 +29,8 @@ MIN_AREA = 150
 
 KP, KI, KD = 0.9, 0.0, 0.25
 
-BASE_SPEED = 0.45
-MAX_SPEED = 0.8
+BASE_SPEED = 0.3
+MAX_SPEED = 0.5
 SEARCH_SPEED = 0.35      # roda externa ao procurar a linha (pivot)
 LOST_TIMEOUT = 3.0       # segundos a procurar antes de parar
 
