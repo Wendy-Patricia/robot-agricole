@@ -233,7 +233,7 @@ def calculate_speeds(error):
 
     return left_speed, right_speed, direction
 
-def follow_line(camera, drive, show=False):
+def follow_line(camera, drive, show=False, stream=None):
     """Boucle principale de suivi de ligne."""
 
     filtered_error = None
@@ -292,6 +292,23 @@ def follow_line(camera, drive, show=False):
                 )
 
             print(status)
+            
+            # Streaming vidéo facultatif
+            if stream is not None:
+
+                stream_frame = debug.copy()
+
+                cv2.putText(
+                    stream_frame,
+                    status,
+                    (5, 20),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.38,
+                    (0, 180, 0),
+                    1
+                )
+
+                stream.update(stream_frame)
 
             # Affichage facultatif
             if show:
@@ -341,7 +358,22 @@ def main():
         help="Tester sans activer les moteurs"
     )
 
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="Activer le streaming vidéo"
+    )
+
     args = parser.parse_args()
+
+    # Streaming facultatif
+    stream = None
+
+    if args.stream:
+        from robot.navigation.camera_stream import CameraStream
+
+        stream = CameraStream(port=5000)
+        stream.start()
 
     camera = open_camera(args.camera)
 
@@ -352,12 +384,23 @@ def main():
             def fake_drive(left, right):
                 pass
 
-            follow_line(camera, fake_drive, args.show)
+            follow_line(
+                camera,
+                fake_drive,
+                args.show,
+                stream
+            )
 
         else:
 
             with open_motors() as drive:
-                follow_line(camera, drive, args.show)
+
+                follow_line(
+                    camera,
+                    drive,
+                    args.show,
+                    stream
+                )
 
     except KeyboardInterrupt:
         print("\nArrêt demandé par l'utilisateur.")
