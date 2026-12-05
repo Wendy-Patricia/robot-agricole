@@ -26,16 +26,18 @@ MIN_AREA = 150
 # Configuration des moteurs (entre 0 et 1)
 BASE_SPEED = 0.13
 MIN_SPEED = 0.0
-MAX_SPEED = 0.22
+MAX_SPEED = 0.19
 
 # Correcteur proportionnel
-KP = 0.13
+KP = 0.007
 
 # Zone de tolérance autour du centre
 TOLERANCE = 0.10
 
 # Filtrage de l'erreur
-ALPHA = 0.50
+ALPHA = 0.75
+
+MAX_CORRECTION = 0.04
 
 # Inverser si le robot tourne du mauvais côté
 STEERING_SIGN = 1
@@ -194,45 +196,42 @@ def detect_line(frame):
 
     return error, debug, mask
 
-
 def calculate_speeds(error):
     """
-    Calculer les vitesses des moteurs à partir
-    de l'erreur de position de la ligne.
+    Calculer les vitesses des moteurs avec
+    des corrections douces et limitées.
     """
 
     error *= STEERING_SIGN
 
-    # Ligne centrée : avancer tout droit
+    # Ligne centrée
     if abs(error) <= TOLERANCE:
         return BASE_SPEED, BASE_SPEED, "AVANT"
 
     # Correction proportionnelle
     correction = KP * error
 
-    # Réduction de la vitesse dans les virages
-    base = BASE_SPEED * (1 - 0.30 * abs(error))
+    # Limitation de la correction
+    correction = clamp(
+        correction,
+        -MAX_CORRECTION,
+        MAX_CORRECTION
+    )
 
+    # Réduction progressive de la vitesse en virage
+    base = BASE_SPEED * (1 - 0.20 * abs(error))
+
+    # Calcul des vitesses
     left_speed = base + correction
     right_speed = base - correction
 
     # Limitation des vitesses
-    left_speed = clamp(
-        left_speed,
-        MIN_SPEED,
-        MAX_SPEED
-    )
-
-    right_speed = clamp(
-        right_speed,
-        MIN_SPEED,
-        MAX_SPEED
-    )
+    left_speed = clamp(left_speed, MIN_SPEED, MAX_SPEED)
+    right_speed = clamp(right_speed, MIN_SPEED, MAX_SPEED)
 
     direction = "DROITE" if error > 0 else "GAUCHE"
 
     return left_speed, right_speed, direction
-
 
 def follow_line(camera, drive, show=False):
     """Boucle principale de suivi de ligne."""
