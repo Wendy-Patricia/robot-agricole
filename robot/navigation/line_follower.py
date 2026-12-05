@@ -29,7 +29,7 @@ MIN_SPEED = 0.0
 MAX_SPEED = 0.19
 
 # Correcteur proportionnel
-KP = 0.007
+KP = 0.09
 
 # Zone de tolérance autour du centre
 TOLERANCE = 0.10
@@ -37,7 +37,7 @@ TOLERANCE = 0.10
 # Filtrage de l'erreur
 ALPHA = 0.75
 
-MAX_CORRECTION = 0.04
+MAX_CORRECTION = 0.05
 
 # Inverser si le robot tourne du mauvais côté
 STEERING_SIGN = 1
