@@ -29,15 +29,16 @@ MIN_SPEED = 0.0
 MAX_SPEED = 0.19
 
 # Correcteur proportionnel
-KP = 0.09
+KP = 0.08
+KD = 0.008
 
 # Zone de tolérance autour du centre
 TOLERANCE = 0.10
 
 # Filtrage de l'erreur
-ALPHA = 0.75
+ALPHA = 0.85
 
-MAX_CORRECTION = 0.05
+MAX_CORRECTION = 0.045
 
 # Inverser si le robot tourne du mauvais côté
 STEERING_SIGN = 1
@@ -196,20 +197,19 @@ def detect_line(frame):
 
     return error, debug, mask
 
-def calculate_speeds(error):
+def calculate_speeds(error, previous_error, dt):
     """
-    Calculer les vitesses des moteurs avec
-    des corrections douces et limitées.
+    Correcteur PD pour limiter les rotations
+    excessives et stabiliser le suivi de ligne.
     """
 
-    error *= STEERING_SIGN
+    # Calcul de la dérivée de l'erreur
+    derivative = (error - previous_error) / max(dt, 0.01)
 
-    # Ligne centrée
-    if abs(error) <= TOLERANCE:
-        return BASE_SPEED, BASE_SPEED, "AVANT"
-
-    # Correction proportionnelle
-    correction = KP * error
+    # Correcteur proportionnel et dérivatif
+    correction = STEERING_SIGN * (
+        KP * error + KD * derivative
+    )
 
     # Limitation de la correction
     correction = clamp(
@@ -218,18 +218,30 @@ def calculate_speeds(error):
         MAX_CORRECTION
     )
 
-    # Réduction progressive de la vitesse en virage
-    base = BASE_SPEED * (1 - 0.20 * abs(error))
+    # Ligne centrée
+    if abs(error) <= TOLERANCE:
+        return BASE_SPEED, BASE_SPEED, "AVANT"
 
-    # Calcul des vitesses
-    left_speed = base + correction
-    right_speed = base - correction
+    # Vitesse constante pour éviter les virages brusques
+    base = BASE_SPEED
 
-    # Limitation des vitesses
-    left_speed = clamp(left_speed, MIN_SPEED, MAX_SPEED)
-    right_speed = clamp(right_speed, MIN_SPEED, MAX_SPEED)
+    left_speed = clamp(
+        base + correction,
+        MIN_SPEED,
+        MAX_SPEED
+    )
 
-    direction = "DROITE" if error > 0 else "GAUCHE"
+    right_speed = clamp(
+        base - correction,
+        MIN_SPEED,
+        MAX_SPEED
+    )
+
+    direction = (
+        "DROITE" if correction > 0
+        else "GAUCHE" if correction < 0
+        else "AVANT"
+    )
 
     return left_speed, right_speed, direction
 
@@ -237,7 +249,9 @@ def follow_line(camera, drive, show=False, stream=None):
     """Boucle principale de suivi de ligne."""
 
     filtered_error = None
-
+    previous_error = None
+    previous_time = time.monotonic()
+    
     print("=" * 55)
     print("SUIVI AUTONOME DE LIGNE")
     print("Appuyer sur CTRL+C pour arrêter")
@@ -260,9 +274,11 @@ def follow_line(camera, drive, show=False, stream=None):
 
             # Arrêt de sécurité si la ligne est perdue
             if error is None:
-
                 drive(0, 0)
+
                 filtered_error = None
+                previous_error = None
+                previous_time = time.monotonic()
 
                 status = "LIGNE PERDUE - STOP"
 
@@ -277,9 +293,20 @@ def follow_line(camera, drive, show=False, stream=None):
                         + (1 - ALPHA) * filtered_error
                     )
 
-                left_speed, right_speed, direction = (
-                    calculate_speeds(filtered_error)
+                current_time = time.monotonic()
+                dt = current_time - previous_time
+
+                if previous_error is None:
+                    previous_error = filtered_error
+
+                left_speed, right_speed, direction = calculate_speeds(
+                    filtered_error,
+                    previous_error,
+                    dt
                 )
+
+                previous_error = filtered_error
+                previous_time = current_time
 
                 # Commande des moteurs
                 drive(left_speed, right_speed)
