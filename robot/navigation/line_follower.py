@@ -4,7 +4,7 @@ import time
 import numpy as np
 import argparse
 
-from motors import open_motors
+from robot.navigation.motors import open_motors
 
 
 # ==========================================================
@@ -24,18 +24,18 @@ THRESHOLD = 90
 MIN_AREA = 150
 
 # Configuration des moteurs (entre 0 et 1)
-BASE_SPEED = 0.35
+BASE_SPEED = 0.13
 MIN_SPEED = 0.0
-MAX_SPEED = 0.50
+MAX_SPEED = 0.22
 
 # Correcteur proportionnel
-KP = 0.35
+KP = 0.13
 
 # Zone de tolérance autour du centre
-TOLERANCE = 0.08
+TOLERANCE = 0.10
 
 # Filtrage de l'erreur
-ALPHA = 0.65
+ALPHA = 0.50
 
 # Inverser si le robot tourne du mauvais côté
 STEERING_SIGN = 1
