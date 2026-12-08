@@ -21,3 +21,23 @@ runs_*/
 
 # Fichiers temporaires
 *.log
+
+# Donnees et images du dataset
+datasets/menaces/images_brutes/
+datasets/menaces/images/
+datasets/menaces/labels/
+datasets/menaces/export_cvat/
+
+# Archives et resultats
+menaces_yolov8.zip
+resultats/
+runs/
+tests/images/*.jpg
+
+# Modeles entraines
+modeles/*.pt
+
+# Fichiers temporaires
+*.cache
+__pycache__/
+.DS_Store
