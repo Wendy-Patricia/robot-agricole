@@ -38,3 +38,9 @@ LOOP_DELAY = 0.02
 
 # Port du streaming vidéo (option --stream)
 STREAM_PORT = 5000
+# Récupération de la ligne perdue
+HOLD_TIME = 0.3          # s : on garde la dernière commande
+SEARCH_SPEED = 0.16      # vitesse de la roue extérieure pendant la recherche
+SEARCH_FIRST_TIME = 1.2  # s : recherche du côté où la ligne a disparu
+SEARCH_SECOND_TIME = 2.4 # s : puis de l'autre côté, puis STOP
+SIDE_MIN_ERROR = 0.10    # erreur minimale pour mémoriser le côté de la ligne
