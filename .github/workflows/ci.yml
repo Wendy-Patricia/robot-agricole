@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+  workflow_call:
+
+# Pull requests, including forks, never receive write access or custom secrets.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    name: Ruff lint and format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install Ruff
+        id: install
+        run: python -m pip install ruff==0.14.10
+      - name: Check code quality
+        run: >-
+          python -m ruff check --target-version py310
+          --select E4,E7,E9,F,I
+          --config 'lint.isort.known-first-party=["robot","simulation","tests"]'
+          robot simulation tests
+      - name: Check formatting
+        # Report formatting even when the lint check failed.
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: python -m ruff format --check --target-version py310 robot simulation tests
+
+  security:
+    name: Bandit security analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install Bandit
+        run: python -m pip install bandit==1.8.6
+      - name: Scan application and manual hardware diagnostic
+        # Test assertions are excluded; the executable hardware diagnostic is scanned.
+        # Findings at every severity fail this job.
+        run: >-
+          python -m bandit -r robot simulation tests/hardware/hardware_test.py
+          --format json --output bandit.json
+      - name: Preserve security report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bandit-report
+          path: bandit.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  tests:
+    name: Pytest (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12', '3.13']
+    steps:
+      - name: Check out source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: tests/requirements.txt
+      - name: Install test dependencies
+        run: >-
+          python -m pip install -r tests/requirements.txt
+          pytest==8.4.2 pytest-cov==7.0.0
+      - name: Run tests with hardware access blocked
+        # Existing unittest cases run unchanged under Pytest. They inject simulated
+        # motors and camera frames; GPIO libraries are not installed on the runner.
+        # hardware_test.py is a manual physical diagnostic, never a CI test.
+        run: |
+          python - <<'PY'
+          import sys
+          from unittest.mock import patch
+
+          import pytest
+
+          sys.modules.update({"gpiozero": None, "lgpio": None, "picamera2": None})
+          with patch(
+              "cv2.VideoCapture",
+              side_effect=AssertionError("Physical cameras are forbidden in CI; use a mock"),
+          ):
+              result = pytest.main([
+                  "tests",
+                  "--ignore=tests/hardware/hardware_test.py",
+                  "-o", "python_files=test_*.py",
+                  "--strict-config",
+                  "--strict-markers",
+                  "--cov=robot",
+                  "--cov-branch",
+                  "--cov-report=term-missing",
+                  "--cov-report=xml:reports/coverage.xml",
+                  "--cov-report=html:reports/htmlcov",
+                  "--junitxml=reports/junit.xml",
+              ])
+          raise SystemExit(result)
+          PY
+      - name: Preserve test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-reports-python-${{ matrix.python }}
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 14
