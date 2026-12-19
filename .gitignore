@@ -10,3 +10,13 @@ __pycache__/
 # Capturas do diagnostico no robot
 debug_hardware/
 
+# Configuracao local e credenciais (manter apenas o modelo versionado)
+.env
+.env.*
+!.env.example
+
+# Backups locais da base de dados
+*.sql.gz
+*.dump
+*.backup
+

@@ -1,0 +1,46 @@
+# Version control and editor/runtime metadata
+.git
+.github
+.agents
+.codex
+.vscode
+.idea
+
+# Credentials and local configuration
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+*.pem
+*.key
+**/*.pem
+**/*.key
+
+# Environments, dependencies, caches and test reports
+.venv
+venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.ruff_cache
+.coverage*
+coverage.xml
+htmlcov
+reports
+node_modules
+**/node_modules
+dist
+build
+
+# Local recordings, logs, database backups and unrelated documents
+*.log
+log.txt
+debug_*
+**/debug_*
+perdeu_*.jpg
+preso.jpg
+*.pdf
+*.sql.gz
+*.dump
+*.backup
