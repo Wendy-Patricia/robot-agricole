@@ -31,6 +31,22 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+  api:
+    build:
+      context: ./api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    ports:
+      - target: 8000
+        published: "${API_PORT}"
+        host_ip: ${API_BIND_ADDRESS}
+        protocol: tcp
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend
 
 volumes:
   postgres_data:
