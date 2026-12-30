@@ -1,7 +1,10 @@
 from fastapi import FastAPI
 from sqlalchemy import text
 from app.database import engine
-from app.routers import robots
+from api.app.routers import robot
+from app.routers import parcelles
+
+
 
 
 
@@ -11,7 +14,8 @@ app = FastAPI(
     version="1.0.0"
 )
 
-app.include_router(robots.router)
+app.include_router(robot.router)
+app.include_router(parcelles.router)
 
 @app.get("/")
 def root():
