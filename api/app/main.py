@@ -1,9 +1,18 @@
 from fastapi import FastAPI
 from sqlalchemy import text
 from app.database import engine
-from api.app.routers import robot
-from app.routers import parcelles
-
+from app.routers.resources import (
+    robots_router,
+    parcelles_router,
+    trajets_router,
+    missions_router,
+    navigations_router,
+    detections_router,
+    actions_router,
+    maintenances_router,
+    incidents_router,
+    historique_router
+)
 
 
 
@@ -14,8 +23,17 @@ app = FastAPI(
     version="1.0.0"
 )
 
-app.include_router(robot.router)
-app.include_router(parcelles.router)
+# Enregistrement des routes CRUD
+app.include_router(robots_router, prefix="/api")
+app.include_router(parcelles_router, prefix="/api")
+app.include_router(trajets_router, prefix="/api")
+app.include_router(missions_router, prefix="/api")
+app.include_router(navigations_router, prefix="/api")
+app.include_router(detections_router, prefix="/api")
+app.include_router(actions_router, prefix="/api")
+app.include_router(maintenances_router, prefix="/api")
+app.include_router(incidents_router, prefix="/api")
+app.include_router(historique_router, prefix="/api")
 
 @app.get("/")
 def root():
