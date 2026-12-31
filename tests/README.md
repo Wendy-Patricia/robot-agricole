@@ -6,16 +6,17 @@ Tous les tests sont regroupés dans `tests/`. Exécuter les commandes depuis la 
 
 | Emplacement | Rôle |
 | --- | --- |
+| `api/` | Tests Pytest des dix ressources CRUD, validations, contraintes SQL et endpoints de santé |
 | `navigation/test_navigation_control.py` | Correcteur PD, direction, tolérance et limites des vitesses |
 | `navigation/test_navigation_vision.py` | Détection sur images synthétiques, position, bruit et zone d’intérêt |
 | `navigation/test_navigation_follower.py` | Filtrage, perte de ligne, panne de caméra et arrêt sur exception |
 | `hardware/test_hardware_diagnostic.py` | Vérification simulée du diagnostic moteur et de ses paramètres |
 | `hardware/hardware_test.py` | Diagnostic manuel sur le robot réel |
-| `requirements.txt` | Dépendances des tests unitaires |
+| `requirements.txt` | Dépendances de l’API et de toutes les suites de tests |
 
 ## Installer les dépendances des tests unitaires
 
-Utiliser Python 3.10 ou plus récent. `unittest` est inclus dans Python. Les tests utilisent NumPy et OpenCV ; aucun moteur, GPIO, écran ou caméra n’est nécessaire.
+Utiliser Python 3.10 ou plus récent. `unittest` est inclus dans Python. Les tests de navigation utilisent NumPy et OpenCV ; ceux de l’API utilisent Pytest, HTTPX et les dépendances FastAPI/SQLAlchemy. Aucun moteur, GPIO, écran ou caméra n’est nécessaire.
 
 Installation dans l’environnement Python choisi :
 
@@ -47,7 +48,13 @@ Dans la suite du guide, remplacer `python` par le chemin de cet interpréteur si
 
 ## Exécuter les tests unitaires
 
-Tous les tests unitaires :
+Tous les tests automatisés, y compris l’API et les tests existants avec `unittest` :
+
+```sh
+python -m pytest -q
+```
+
+Uniquement les tests existants avec `unittest` (navigation et diagnostic simulé) :
 
 ```sh
 python -m unittest discover -s tests -v
@@ -71,9 +78,38 @@ Uniquement les tests simulés du diagnostic matériel :
 python -m unittest tests.hardware.test_hardware_diagnostic -v
 ```
 
-La suite comporte actuellement **19 tests**, dont **16 pour la navigation**. Le résultat `OK` confirme la réussite des tests sélectionnés. `FAIL` indique une assertion non satisfaite et `ERROR` une exception pendant un test ou son chargement : consulter la trace affichée.
+La suite `unittest` comporte actuellement **19 tests**, dont **16 pour la navigation**. Le résultat `OK` confirme la réussite des tests sélectionnés. `FAIL` indique une assertion non satisfaite et `ERROR` une exception pendant un test ou son chargement : consulter la trace affichée.
 
 La découverte avec `unittest` ne lance pas le diagnostic physique `hardware_test.py`. Les périphériques sont simulés dans les tests unitaires.
+
+## Tester l’API avec Pytest
+
+Depuis la racine du projet, après installation de `tests/requirements.txt` :
+
+```sh
+python -m pytest tests/api -q
+```
+
+Sous Windows PowerShell, avec l’environnement virtuel non activé :
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r tests/requirements.txt
+.\.venv\Scripts\python.exe -m pytest tests/api -v
+```
+
+La suite API comporte **109 cas** et couvre :
+
+- Les opérations CRUD des dix ressources, les réponses JSON et la persistance des modifications.
+- Les ressources absentes (404), champs requis, types et dates invalides (422), modifications vides (400) et pagination.
+- Les conflits SQL (409) : clés étrangères, champs non nullables, surface, dimensions, confiance et dates de mission ; la conservation des données après rejet.
+- Les champs facultatifs explicitement remis à `null` et la suppression d’un robot référencé.
+- `/`, `/health` et `/health/db`, avec succès, connexion indisponible et échec de requête simulés. Le contrat actuel de `/health/db` renvoie HTTP 200 même lorsque le JSON indique `unhealthy`.
+
+`tests/api/conftest.py` crée une base SQLite en mémoire neuve pour chaque test, active les clés étrangères et remplace la dépendance `get_db` ainsi que l’engine utilisé par `/health/db`. Les sessions et remplacements sont nettoyés après chaque test. Les parents nécessaires sont créés via l’API.
+
+Aucun serveur HTTP, conteneur PostgreSQL, fichier `.env` ou matériel n’est nécessaire. Les variables PostgreSQL requises à l’import reçoivent temporairement des valeurs fictives ; aucune connexion PostgreSQL n’est ouverte. SQLite vérifie les contraintes des modèles utilisées ici ; ces tests ne valident pas les migrations Alembic ni les particularités de PostgreSQL, comme les limites de longueur des colonnes `VARCHAR`.
+
+La configuration `pytest.ini` ajoute `api/` au chemin d’import et limite la découverte aux fichiers `test_*.py`, ce qui exclut le diagnostic manuel `hardware_test.py`. La découverte `unittest` ne collecte pas les fonctions Pytest de l’API.
 
 ## Préparer le diagnostic sur le robot réel
 
